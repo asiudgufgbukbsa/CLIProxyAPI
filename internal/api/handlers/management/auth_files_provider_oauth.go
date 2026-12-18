@@ -273,6 +273,11 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestCodexToken(c *gin.Context) {
+	var fixedProxyURL string
+	if c.GetBool(ConfigV8ContextKey) {
+		fixedProxyURL = strings.TrimSpace(os.Getenv(codexOAuthProxyEnv))
+	}
+
 	ctx := context.Background()
 	ctx = PopulateAuthContext(ctx, c)
 
@@ -348,6 +353,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		waitFile := filepath.Join(cfg.AuthDir, fmt.Sprintf(".oauth-codex-%s.oauth", state))
 		deadline := time.Now().Add(5 * time.Minute)
 		var code string
+		exchangeAuth, exchangeProxyURL := openaiAuth, sessionProxyURL
 		for {
 			if !IsOAuthSessionPending(state, "codex") {
 				return
@@ -375,6 +381,14 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 					return
 				}
 				code = m["code"]
+				if submittedProxy := m["proxy_url"]; submittedProxy != "" {
+					if !matchesCodexOAuthSOCKS5(fixedProxyURL, submittedProxy) {
+						SetOAuthSessionError(state, "SOCKS5 proxy does not match this Codex login session")
+						return
+					}
+					exchangeProxyURL = submittedProxy
+					exchangeAuth = newCodexOAuthService(h.oauthConfigWithProxy(submittedProxy))
+				}
 				break
 			}
 			time.Sleep(500 * time.Millisecond)
@@ -382,11 +396,11 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 
 		log.Debug("Authorization code received, exchanging for tokens...")
 		// Exchange code for tokens using internal auth service
-		bundle, errExchange := openaiAuth.ExchangeCodeForTokens(ctx, code, pkceCodes)
+		bundle, errExchange := exchangeAuth.ExchangeCodeForTokens(ctx, code, pkceCodes)
 		if errExchange != nil {
 			authErr := codex.NewAuthenticationError(codex.ErrCodeExchangeFailed, errExchange)
-			SetOAuthSessionError(state, redactSessionProxyInString(oauthSessionErrorWithCause("Failed to exchange authorization code for tokens", errExchange), sessionProxyURL))
-			log.Errorf("Failed to exchange authorization code for tokens: %s", redactSessionProxyInString(authErr.Error(), sessionProxyURL))
+			SetOAuthSessionError(state, redactSessionProxyInString(oauthSessionErrorWithCause("Failed to exchange authorization code for tokens", errExchange), exchangeProxyURL))
+			log.Errorf("Failed to exchange authorization code for tokens: %s", redactSessionProxyInString(authErr.Error(), exchangeProxyURL))
 			return
 		}
 
@@ -411,7 +425,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		}
 
 		// Create token storage and persist
-		tokenStorage := openaiAuth.CreateTokenStorage(bundle)
+		tokenStorage := exchangeAuth.CreateTokenStorage(bundle)
 		tokenStorage.PlanType = planType
 		fileName := codex.CredentialFileName(tokenStorage.Email, planType, hashAccountID, true)
 		record := &coreauth.Auth{
@@ -428,7 +442,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 				"plan_type": planType,
 			},
 		}
-		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "codex", sessionProxyURL, record, "Failed to save authentication tokens", true)
+		savedPath, okSaved := h.commitAndCompleteBuiltinOAuthSession(ctx, state, "codex", exchangeProxyURL, record, "Failed to save authentication tokens", true)
 		if !okSaved {
 			return
 		}

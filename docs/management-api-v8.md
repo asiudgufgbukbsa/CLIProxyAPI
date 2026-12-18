@@ -27,6 +27,21 @@ The endpoint and its header use the same authenticated request snapshot. The
 identity is distinct from the Home node identifier: Home config updates do not
 replace the local runtime identity.
 
+### Codex manual callback with a fixed SOCKS5 endpoint
+
+Set `CPA_CODEX_OAUTH_PROXY_URL` in the CPA server environment, for example to
+`socks5://proxy.internal:1080`. This authorizes one proxy endpoint for the
+optional manual callback field. It does not change default login behavior,
+the browser's network, or existing credentials.
+
+The optional field in the manual callback dialog sends `redirect_url` and
+`proxy_url` to `POST /v8/management/oauth/codex/proxy-callback`, authenticated by
+the management key. The entered `socks5` or `socks5h` URL must match the
+configured hostname and port, and may provide URL-encoded proxy credentials.
+The token exchange uses that URL without a direct fallback. On success the
+existing credential save logic persists it in `proxy_url`; keep the auth files
+private. If the field is empty, the original callback endpoint is used.
+
 ## Configuration endpoints
 
 All paths below are relative to `/v8/management`.

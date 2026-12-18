@@ -21,6 +21,88 @@ import (
 
 type fakeCodexOAuthService struct{}
 
+func TestCodexManualProxyCallback(t *testing.T) {
+	const fixedProxy = "socks5://home.example.test:1080"
+	const submittedProxy = "socks5h://test:pass%40word@home.example.test:1080/"
+	t.Setenv(codexOAuthProxyEnv, fixedProxy)
+	originalService := newCodexOAuthService
+	t.Cleanup(func() { newCodexOAuthService = originalService })
+	observedClients := make(chan string, 2)
+	newCodexOAuthService = func(cfg *config.Config) codexOAuthService {
+		observedClients <- cfg.ProxyURL
+		return &fakeCodexOAuthService{}
+	}
+	authDir := t.TempDir()
+	handler := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
+	router := gin.New()
+	router.GET("/codex-auth-url", func(c *gin.Context) {
+		c.Set(ConfigV8ContextKey, true)
+		handler.RequestCodexToken(c)
+	})
+	router.POST("/oauth/codex/proxy-callback", handler.PostCodexOAuthProxyCallback)
+	state := requestCodexTokenState(t, router)
+	defer CompleteOAuthSession(state)
+	submit := func(proxyURL string) *httptest.ResponseRecorder {
+		body, errMarshal := json.Marshal(map[string]string{
+			"redirect_url": codex.RedirectURI + "?state=" + state + "&code=proxy-form",
+			"proxy_url":    proxyURL,
+		})
+		if errMarshal != nil {
+			t.Fatal(errMarshal)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/oauth/codex/proxy-callback", strings.NewReader(string(body)))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+	for _, denied := range []string{"socks5://different.example.test:1080", "socks5://home.example.test:1081", "http://home.example.test:1080"} {
+		if response := submit(denied); response.Code != http.StatusBadRequest || !IsOAuthSessionPending(state, "codex") {
+			t.Fatalf("expected rejected proxy to leave session pending, got %d", response.Code)
+		}
+	}
+	if response := submit(submittedProxy); response.Code != http.StatusOK {
+		t.Fatalf("expected accepted callback, got %d: %s", response.Code, response.Body.String())
+	}
+	waitForOAuthSessionDone(t, state)
+	if len(observedClients) != 2 || <-observedClients != "" || <-observedClients != submittedProxy {
+		t.Fatal("authorization and token exchange did not use the expected proxy configurations")
+	}
+	fileName := codex.CredentialFileName("codex-proxy-form@example.test", codex.DefaultPlanType, "", true)
+	data, errRead := os.ReadFile(filepath.Join(authDir, fileName))
+	if errRead != nil {
+		t.Fatal(errRead)
+	}
+	var authFile struct {
+		ProxyURL string `json:"proxy_url"`
+	}
+	if err := json.Unmarshal(data, &authFile); err != nil || authFile.ProxyURL != submittedProxy {
+		t.Fatal("saved auth file did not retain the submitted proxy")
+	}
+
+	originalState := requestCodexTokenState(t, router)
+	defer CompleteOAuthSession(originalState)
+	router.POST("/oauth/callback", handler.PostOAuthCallbackV8)
+	body, errMarshal := json.Marshal(map[string]string{
+		"provider":     "codex",
+		"redirect_url": codex.RedirectURI + "?state=" + originalState + "&code=original-form",
+	})
+	if errMarshal != nil {
+		t.Fatal(errMarshal)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/oauth/callback", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("expected original callback to remain available, got %d: %s", response.Code, response.Body.String())
+	}
+	waitForOAuthSessionDone(t, originalState)
+	if len(observedClients) != 1 || <-observedClients != "" {
+		t.Fatal("original callback did not keep the original proxy configuration")
+	}
+}
+
 func (f *fakeCodexOAuthService) GenerateAuthURL(state string, pkceCodes *codex.PKCECodes) (string, error) {
 	return "https://auth.example.test/oauth?state=" + state, nil
 }

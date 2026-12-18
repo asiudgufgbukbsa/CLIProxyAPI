@@ -81,6 +81,13 @@ func TestManagementV8IndependentContract(t *testing.T) {
 	s := &Server{cfg: cfg, engine: gin.New(), mgmt: h}
 	s.managementRoutesEnabled.Store(true)
 	s.registerManagementRoutes()
+	unauthorizedCallback := httptest.NewRecorder()
+	unauthorizedRequest := httptest.NewRequest(http.MethodPost, "/v8/management/oauth/codex/proxy-callback", nil)
+	unauthorizedRequest.RemoteAddr = "127.0.0.1:1234"
+	s.engine.ServeHTTP(unauthorizedCallback, unauthorizedRequest)
+	if unauthorizedCallback.Code != http.StatusUnauthorized {
+		t.Fatalf("expected the Codex proxy callback to require the management key, got %d", unauthorizedCallback.Code)
+	}
 	baseline, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

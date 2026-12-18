@@ -44,6 +44,10 @@ func (h *Handler) GetOAuthCallback(c *gin.Context) {
 }
 
 func (h *Handler) handleOAuthCallback(c *gin.Context, req oauthCallbackRequest) {
+	h.handleOAuthCallbackWithProxy(c, req, "")
+}
+
+func (h *Handler) handleOAuthCallbackWithProxy(c *gin.Context, req oauthCallbackRequest, proxyURL string) {
 	if h == nil || h.cfg == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "error": "handler not initialized"})
 		return
@@ -115,12 +119,12 @@ func (h *Handler) handleOAuthCallback(c *gin.Context, req oauthCallbackRequest) 
 		c.JSON(http.StatusConflict, gin.H{"status": "error", "error": sessionStatus})
 		return
 	}
-	if !strings.EqualFold(sessionProvider, canonicalProvider) {
+	if !strings.EqualFold(sessionProvider, canonicalProvider) || (proxyURL != "" && isPlugin) {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "provider does not match state"})
 		return
 	}
 
-	if _, errWrite := WriteOAuthCallbackFileForPendingSession(h.cfg.AuthDir, canonicalProvider, state, code, errMsg); errWrite != nil {
+	if _, errWrite := writeOAuthCallbackFileForPendingSession(h.cfg.AuthDir, canonicalProvider, state, code, errMsg, proxyURL); errWrite != nil {
 		if errors.Is(errWrite, errOAuthSessionNotPending) {
 			_, status, okSession := GetOAuthSession(state)
 			if okSession && status != "" {

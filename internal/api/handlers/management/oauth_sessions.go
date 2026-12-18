@@ -683,9 +683,10 @@ func normalizeOAuthCallbackProviderForPendingSession(provider, state string) (st
 }
 
 type oauthCallbackFilePayload struct {
-	Code  string `json:"code"`
-	State string `json:"state"`
-	Error string `json:"error"`
+	Code     string `json:"code"`
+	State    string `json:"state"`
+	Error    string `json:"error"`
+	ProxyURL string `json:"proxy_url,omitempty"`
 }
 
 func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string) (string, error) {
@@ -697,6 +698,10 @@ func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string)
 }
 
 func writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessage string) (string, error) {
+	return writeOAuthCallbackFileWithProxy(authDir, canonicalProvider, state, code, errorMessage, "")
+}
+
+func writeOAuthCallbackFileWithProxy(authDir, canonicalProvider, state, code, errorMessage, proxyURL string) (string, error) {
 	if strings.TrimSpace(authDir) == "" {
 		return "", fmt.Errorf("auth dir is empty")
 	}
@@ -714,9 +719,10 @@ func writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessag
 		return "", fmt.Errorf("create oauth callback dir: %w", err)
 	}
 	payload := oauthCallbackFilePayload{
-		Code:  strings.TrimSpace(code),
-		State: strings.TrimSpace(state),
-		Error: strings.TrimSpace(errorMessage),
+		Code:     strings.TrimSpace(code),
+		State:    strings.TrimSpace(state),
+		Error:    strings.TrimSpace(errorMessage),
+		ProxyURL: proxyURL,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -748,6 +754,10 @@ func writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessag
 }
 
 func WriteOAuthCallbackFileForPendingSession(authDir, provider, state, code, errorMessage string) (string, error) {
+	return writeOAuthCallbackFileForPendingSession(authDir, provider, state, code, errorMessage, "")
+}
+
+func writeOAuthCallbackFileForPendingSession(authDir, provider, state, code, errorMessage, proxyURL string) (string, error) {
 	canonicalProvider, err := normalizeOAuthCallbackProviderForPendingSession(provider, state)
 	if err != nil {
 		return "", err
@@ -758,5 +768,5 @@ func WriteOAuthCallbackFileForPendingSession(authDir, provider, state, code, err
 	if !IsOAuthSessionPending(state, canonicalProvider) {
 		return "", errOAuthSessionNotPending
 	}
-	return writeOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessage)
+	return writeOAuthCallbackFileWithProxy(authDir, canonicalProvider, state, code, errorMessage, proxyURL)
 }
