@@ -969,8 +969,15 @@ func (h *OpenAIAPIHandler) collectVideosRetrieve(c *gin.Context, videoID string,
 	cliCancel(nil)
 }
 
+func videoContentID(c *gin.Context) string {
+	if videoID := strings.TrimSpace(c.Param("video_id")); videoID != "" {
+		return videoID
+	}
+	return strings.TrimSpace(c.Param("request_id"))
+}
+
 func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
-	videoID := strings.TrimSpace(c.Param("video_id"))
+	videoID := videoContentID(c)
 	if videoID == "" {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
@@ -1009,7 +1016,7 @@ func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 		return
 	}
 
-	contentURL, err := xaiVideoContentURLFromPayload(resp)
+	contentURL, err := h.videoContentURLFromPayload(c, resp)
 	if err != nil {
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
 		h.WriteErrorResponse(c, errMsg)
@@ -1036,6 +1043,23 @@ func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL s
 	}
 
 	httpClient := h.videoContentHTTPClient(c)
+	if auth := h.videoContentDownloadAuth(c); auth != nil {
+		baseURL := videoContentBaseURL(auth)
+		if sameVideoContentOrigin(baseURL, req.URL) {
+			if token := strings.TrimSpace(auth.Attributes["api_key"]); token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+				httpClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+					if len(via) >= 10 {
+						return http.ErrUseLastResponse
+					}
+					if !sameVideoContentOrigin(baseURL, next.URL) {
+						next.Header.Del("Authorization")
+					}
+					return nil
+				}
+			}
+		}
+	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		errMsg := &interfaces.ErrorMessage{
@@ -1085,11 +1109,37 @@ func (h *OpenAIAPIHandler) videoContentHTTPClient(c *gin.Context) *http.Client {
 	return helps.NewProxyAwareHTTPClient(ctx, cfg, h.videoContentDownloadAuth(c), 0)
 }
 
+func videoContentBaseURL(auth *coreauth.Auth) *url.URL {
+	if auth == nil {
+		return nil
+	}
+	parsed, err := url.Parse(strings.TrimSpace(auth.Attributes["base_url"]))
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return nil
+	}
+	return parsed
+}
+
+func sameVideoContentOrigin(baseURL, target *url.URL) bool {
+	return baseURL != nil && target != nil && target.User == nil && baseURL.Scheme == target.Scheme && strings.EqualFold(baseURL.Host, target.Host)
+}
+
+func (h *OpenAIAPIHandler) videoContentURLFromPayload(c *gin.Context, payload []byte) (string, error) {
+	rawURL := strings.TrimSpace(ojson.GetBytesNoCopy(payload, "video.url").String())
+	if strings.HasPrefix(rawURL, "/") && !strings.HasPrefix(rawURL, "//") {
+		baseURL := videoContentBaseURL(h.videoContentDownloadAuth(c))
+		if reference, err := url.Parse(rawURL); err == nil && baseURL != nil {
+			return baseURL.ResolveReference(reference).String(), nil
+		}
+	}
+	return xaiVideoContentURLFromPayload(payload)
+}
+
 func (h *OpenAIAPIHandler) videoContentDownloadAuth(c *gin.Context) *coreauth.Auth {
 	if h == nil || h.BaseAPIHandler == nil || h.AuthManager == nil || c == nil {
 		return nil
 	}
-	videoID := strings.TrimSpace(c.Param("video_id"))
+	videoID := videoContentID(c)
 	if videoID == "" {
 		return nil
 	}

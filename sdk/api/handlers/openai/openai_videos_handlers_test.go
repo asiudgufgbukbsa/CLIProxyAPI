@@ -600,9 +600,21 @@ func TestWriteVideoContentFromURLFallsBackToGlobalProxy(t *testing.T) {
 func TestVideosContentUsesSelectedAuthProxyForDownload(t *testing.T) {
 	resetVideoAuthBindingsForTest(t)
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "" {
+			http.Error(w, "authorization crossed the upstream origin", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "video/mp4")
 		_, _ = w.Write([]byte("video-bytes"))
+	}))
+	defer cdn.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/video.mp4" || req.Header.Get("Authorization") != "Bearer synthetic-upstream" {
+			http.Error(w, "missing upstream authorization", http.StatusUnauthorized)
+			return
+		}
+		http.Redirect(w, req, cdn.URL, http.StatusFound)
 	}))
 	defer upstream.Close()
 
@@ -620,7 +632,7 @@ func TestVideosContentUsesSelectedAuthProxyForDownload(t *testing.T) {
 	authID := "video-content-selected-auth"
 	executor := &videoAuthCaptureExecutor{
 		requestID:  videoID,
-		contentURL: upstream.URL + "/video.mp4",
+		contentURL: "/video.mp4",
 	}
 	manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
 	manager.RegisterExecutor(executor)
@@ -629,6 +641,10 @@ func TestVideosContentUsesSelectedAuthProxyForDownload(t *testing.T) {
 		Provider: "xai",
 		Status:   coreauth.StatusActive,
 		ProxyURL: "direct",
+		Attributes: map[string]string{
+			"base_url": upstream.URL + "/v1",
+			"api_key":  "synthetic-upstream",
+		},
 	}
 	if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
 		t.Fatalf("manager.Register() error = %v", errRegister)
@@ -641,7 +657,7 @@ func TestVideosContentUsesSelectedAuthProxyForDownload(t *testing.T) {
 	base := apihandlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{ProxyURL: globalProxy.URL}, manager)
 	handler := NewOpenAIAPIHandler(base)
 
-	resp := performVideosRouteRequest(t, http.MethodGet, openAIVideosPath+"/:video_id/content", openAIVideosPath+"/"+videoID+"/content", "", nil, handler.VideosContent)
+	resp := performVideosRouteRequest(t, http.MethodGet, videosPath+"/:request_id/content", videosPath+"/"+videoID+"/content", "", nil, handler.VideosContent)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("content status = %d, want %d: %s", resp.Code, http.StatusOK, resp.Body.String())
 	}

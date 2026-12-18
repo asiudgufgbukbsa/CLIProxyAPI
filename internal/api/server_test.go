@@ -1802,15 +1802,14 @@ func TestVideosRoutesKeepXAINativeAndExposeOpenAIPrefix(t *testing.T) {
 		t.Fatalf("expected /openai/v1/videos create handler, body=%s", openAIRR.Body.String())
 	}
 
-	contentReq := httptest.NewRequest(http.MethodGet, "/openai/v1/videos/video_123/content?variant=thumbnail", nil)
-	contentReq.Header.Set("Authorization", "Bearer test-key")
-	contentRR := httptest.NewRecorder()
-	server.engine.ServeHTTP(contentRR, contentReq)
-	if contentRR.Code != http.StatusBadRequest {
-		t.Fatalf("content status = %d, want %d body=%s", contentRR.Code, http.StatusBadRequest, contentRR.Body.String())
-	}
-	if !strings.Contains(contentRR.Body.String(), "variant") {
-		t.Fatalf("expected /openai/v1/videos content handler, body=%s", contentRR.Body.String())
+	for _, prefix := range []string{"/openai/v1/videos", "/v1/videos"} {
+		contentReq := httptest.NewRequest(http.MethodGet, prefix+"/video_123/content?variant=thumbnail", nil)
+		contentReq.Header.Set("Authorization", "Bearer test-key")
+		contentRR := httptest.NewRecorder()
+		server.engine.ServeHTTP(contentRR, contentReq)
+		if contentRR.Code != http.StatusBadRequest || !strings.Contains(contentRR.Body.String(), "variant") {
+			t.Fatalf("%s content status = %d, want %d variant error, body=%s", prefix, contentRR.Code, http.StatusBadRequest, contentRR.Body.String())
+		}
 	}
 }
 
